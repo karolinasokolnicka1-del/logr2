@@ -1,68 +1,119 @@
+from __future__ import annotations
+
 import random
 import pandas as pd
 
-def generuj_towary(seed=42):
-    """
-    Generuje początkowy DataFrame z przykładowymi towarami logistycznymi.
-    Używa random.Random(seed) dla zapewnienia powtarzalności danych.
-    """
+TOWARY_ODZIEZOWE: list[str] = [
+    "T-shirt bawełniany unisex (M)",
+    "Bluza z kapturem oversize (L)",
+    "Spodnie jeansowe slim fit (32/32)",
+    "Kurtka przejściowa bomberka (M)",
+    "Koszula flanelowa w kratę (XL)",
+    "Sweter dzianinowy z wełną (S)",
+    "Skarpety frotte pakiet 3-pak",
+]
+
+
+def generuj_towary(seed: int = 42) -> pd.DataFrame:
+    """Generuje powtarzalny stan początkowy magazynu sklepu odzieżowego."""
     rng = random.Random(seed)
-    towary_baza = [
-        "Paleta euro",
-        "Karton 3warstwowy",
-        "Taśma pakowa",
-        "Folia stretch",
-        "Etykiety logistyczne",
-        "Wypełniacz papierowy",
-        "Paleta przemysłowa",
-        "Karton 5warstwowy"
+    dane = [
+        {"nazwa": nazwa, "liczba": int(rng.randint(5, 120))}
+        for nazwa in TOWARY_ODZIEZOWE
     ]
-    
-    dane = [{"nazwa": nazwa, "liczba": rng.randint(5, 40)} for nazwa in towary_baza]
-    df = pd.DataFrame(dane)
+    df = pd.DataFrame(dane, columns=["nazwa", "liczba"])
+    # Jawnie pilnujemy typów kolumn zgodnych z wymaganiami (pandas 3.x)
+    df = df.assign(
+        nazwa=df["nazwa"].astype(str),
+        liczba=df["liczba"].astype(int),
+    )
     return df
 
-def przyjecie(df, nazwa, n):
-    """
-    Przyjmuje towar na magazyn. Pracuje na kopii DataFrame i zwraca nowy DataFrame.
-    Zwiększa stan istniejącego towaru lub dopisuje nowy przez pd.concat.
-    """
-    if n <= 0:
-        raise ValueError("Ilość przyjęcia musi być liczbą całkowitą większą od zera.")
-    
-    nowy_df = df.copy()
-    
-    if nazwa in nowy_df["nazwa"].values:
-        mask = nowy_df["nazwa"] == nazwa
-        nowy_df.loc[mask, "liczba"] = nowy_df.loc[mask, "liczba"] + n
-    else:
-        wiersz = pd.DataFrame([{"nazwa": nazwa, "liczba": n}])
-        nowy_df = pd.concat([nowy_df, wiersz], ignore_index=True)
-        
-    return nowy_df
 
-def wydanie(df, nazwa, n):
-    """
-    Wydaje towar z magazynu. Zgłasza ValueError, gdy towaru nie ma lub jest za mało.
-    Przy stanie 0 towar zostaje w tabeli. Zwraca nowy DataFrame.
-    """
-    if n <= 0:
-        raise ValueError("Ilość wydania musi być liczbą całkowitą większą od zera.")
-        
-    nowy_df = df.copy()
-    
-    if nazwa not in nowy_df["nazwa"].values:
-        raise ValueError(f"Towar '{nazwa}' nie istnieje w magazynie.")
-        
-    mask = nowy_df["nazwa"] == nazwa
-    obecny_stan = int(nowy_df.loc[mask, "liczba"].values[0])
-    
-    if obecny_stan < n:
-        raise ValueError(f"Za mało towaru '{nazwa}' w magazynie. Dostępne: {obecny_stan}, żądano: {n}.")
-        
-    nowy_df.loc[mask, "liczba"] = obecny_stan - n
-    return nowy_df
+def _normalizuj_ilosc(n: int) -> int:
+    """Sprawdza, czy ilość jest dodatnią liczbą całkowitą."""
+    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+        raise ValueError("Ilość musi być liczbą całkowitą większą od 0.")
+    return n
 
-def raport_niskich_stanow(df, prog=10):
-    """Dodatkowa funkcja logistyczna: zwraca towary, których stan wynosi maksymalnie tyle co próg."""
-    return df[df["liczba"] <= prog].reset_index(drop=True)
+
+def przyjecie(df: pd.DataFrame, nazwa: str, n: int) -> pd.DataFrame:
+    """Zwiększa stan towaru lub dopisuje nowy towar przez pd.concat i zwraca nowy DataFrame."""
+    ilosc = _normalizuj_ilosc(n)
+    nazwa_czyszczona = str(nazwa).strip()
+    if not nazwa_czyszczona:
+        raise ValueError("Nazwa towaru nie może być pusta.")
+
+    nowy_df = df.copy()
+    maska = nowy_df["nazwa"].str.casefold() == nazwa_czyszczona.casefold()
+
+    if maska.any():
+        # Bezpieczna modyfikacja przez .loc bez przypisań łańcuchowych
+        nowy_df.loc[maska, "liczba"] = nowy_df.loc[maska, "liczba"].astype(int) + ilosc
+        return nowy_df
+
+    nowy_wiersz = pd.DataFrame(
+        [{"nazwa": nazwa_czyszczona, "liczba": int(ilosc)}],
+        columns=["nazwa", "liczba"],
+    )
+    wynik = pd.concat([nowy_df, nowy_wiersz], ignore_index=True)
+    return wynik.assign(
+        nazwa=wynik["nazwa"].astype(str),
+        liczba=wynik["liczba"].astype(int),
+    )
+
+
+def wydanie(df: pd.DataFrame, nazwa: str, n: int) -> pd.DataFrame:
+    """Zmniejsza stan towaru i zwraca nowy DataFrame; zgłasza ValueError przy braku lub niedoborze."""
+    ilosc = _normalizuj_ilosc(n)
+    nazwa_czyszczona = str(nazwa).strip()
+    if not nazwa_czyszczona:
+        raise ValueError("Nazwa towaru nie może być pusta.")
+
+    nowy_df = df.copy()
+    maska = nowy_df["nazwa"].str.casefold() == nazwa_czyszczona.casefold()
+
+    if not maska.any():
+        raise ValueError(f"Towar '{nazwa_czyszczona}' nie istnieje w magazynie.")
+
+    stan_obecny = int(nowy_df.loc[maska, "liczba"].iloc[0])
+    if stan_obecny < ilosc:
+        raise ValueError(
+            f"Za mało towaru '{nazwa_czyszczona}': dostępnych {stan_obecny}, próba wydania {ilosc}."
+        )
+
+    # Stan może spaść maksymalnie do 0; wiersz pozostaje w tabeli
+    nowy_df.loc[maska, "liczba"] = int(stan_obecny - ilosc)
+    return nowy_df.assign(
+        nazwa=nowy_df["nazwa"].astype(str),
+        liczba=nowy_df["liczba"].astype(int),
+    )
+
+
+def podsumuj_ruchy(operacje: list[dict[str, object]]) -> pd.DataFrame:
+    """Zlicza liczbę operacji oraz łączną ilość przyjęć i wydań magazynowych."""
+    statystyki = {
+        "Przyjęcie": {"liczba_operacji": 0, "laczna_ilosc": 0},
+        "Wydanie": {"liczba_operacji": 0, "laczna_ilosc": 0},
+    }
+
+    for op in operacje:
+        typ = str(op.get("typ", ""))
+        ilosc = int(op.get("ilosc", 0))
+        if typ in statystyki:
+            statystyki[typ]["liczba_operacji"] += 1
+            statystyki[typ]["laczna_ilosc"] += ilosc
+
+    rows = [
+        {
+            "operacja": "Przyjęcia magazynowe",
+            "liczba_operacji": int(statystyki["Przyjęcie"]["liczba_operacji"]),
+            "laczna_ilosc": int(statystyki["Przyjęcie"]["laczna_ilosc"]),
+        },
+        {
+            "operacja": "Wydania magazynowe",
+            "liczba_operacji": int(statystyki["Wydanie"]["liczba_operacji"]),
+            "laczna_ilosc": int(statystyki["Wydanie"]["laczna_ilosc"]),
+        },
+    ]
+    return pd.DataFrame(rows, columns=["operacja", "liczba_operacji", "laczna_ilosc"])
